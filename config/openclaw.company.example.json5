@@ -1,0 +1,70 @@
+// 小番茄work（OpenClaw 版）起步配置：公司模型，OpenAI 格式，API Key 登录。
+//
+// 用法：桌面壳首次启动时写入 OPENCLAW_STATE_DIR\openclaw.json，或对已有配置执行
+//   openclaw config patch --file openclaw.company.example.json5
+// 已用 openclaw 2026.12.12 的 `openclaw config validate` 校验通过（见 docs/OpenClaw迁移评估.md 第 7 节）。
+//
+// 两个密钥都不落盘：桌面壳用 Windows DPAPI（Electron safeStorage）保存，
+// 启动 Gateway 子进程时放进环境变量 XFQ_LLM_API_KEY、XFQ_GATEWAY_TOKEN。
+// 缺少 XFQ_LLM_API_KEY 时，OpenClaw 报 “No API key found for provider "company"”，不会无凭据发请求（已实测）。
+{
+  models: {
+    mode: "merge",
+    providers: {
+      company: {
+        // 换成公司模型网关地址，末尾带 /v1（现杏仁Claw 用的就是这种 OpenAI 兼容网关）
+        baseUrl: "https://llm-gateway.example.internal/v1",
+        api: "openai-completions",
+        apiKey: "${XFQ_LLM_API_KEY}",
+        models: [
+          {
+            id: "ext-thinking",
+            name: "公司推理模型",
+            // 网关 /v1/models 不报容量时的兜底，沿用小番茄work model-policy 的 128000
+            contextWindow: 128000,
+            maxTokens: 32768,
+            input: ["text"],
+            reasoning: true,
+            compat: {
+              // DeepSeek 式 reasoning_content：流式读取，回放到 assistant 消息（已实测）
+              thinkingFormat: "deepseek",
+              requiresReasoningContentOnAssistantMessages: true,
+              // 网关不认 reasoning_effort 时保持 false
+              supportsReasoningEffort: false,
+              // 网关流式返回 usage 时打开，压缩才按真实用量算；不支持就删掉这行
+              supportsUsageInStreaming: true,
+              // 网关只认 max_tokens、不认 max_completion_tokens 时打开下一行
+              // maxTokensField: "max_tokens",
+            },
+          },
+          // 视觉模型（小番茄work 里 vllm-* 开头的路由支持图片）。拿到真实模型名后启用，
+          // 并在 agents.defaults.imageModel 指向它，主模型不支持图片时由它看图：
+          // { id: "vLLM-Vision", name: "公司视觉模型", contextWindow: 128000, input: ["text", "image"] },
+        ],
+      },
+    },
+  },
+
+  agents: {
+    defaults: {
+      model: { primary: "company/ext-thinking" },
+      // imageModel: "company/vLLM-Vision",
+      // workspace 由桌面壳按当前用户写入，例如 C:\Users\<用户>\Documents\xiaofanqie-work
+    },
+  },
+
+  gateway: {
+    mode: "local",
+    bind: "loopback",
+    port: 18789,
+    auth: { mode: "token", token: "${XFQ_GATEWAY_TOKEN}" },
+  },
+
+  // 内网产品：不连 telemetry.openclaw.ai 查新版本，版本由我们的安装包统一升级
+  update: { checkOnStart: false },
+
+  tools: {
+    // 默认开着的 GitHub 工具对公司内网没用，还占工具说明
+    deny: ["github_read", "github_search"],
+  },
+}
