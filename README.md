@@ -9,6 +9,7 @@
 | [docs/OpenClaw迁移评估.md](docs/OpenClaw迁移评估.md) | OpenClaw 现状、Windows 版的运行逻辑、推荐架构、每个插件要不要移植、实测记录、风险和下一步 |
 | [config/openclaw.company.example.json5](config/openclaw.company.example.json5) | 公司模型的起步配置（API Key 从环境变量读），已用 openclaw 2026.12.12 校验 |
 | [scripts/mock-openai.mjs](scripts/mock-openai.mjs) | 本地假模型服务：要求 Bearer Key，流式返回 DeepSeek 式推理内容，会调一次 `read` 工具。没有公司网络时用它检查配置和工具调用 |
+| [scripts/lib-agent-core-demo.mjs](scripts/lib-agent-core-demo.mjs) | 不起 Gateway、把 OpenClaw 的 agent 循环当库用的最小示例（评估文档第 10 节的做法 B） |
 
 ## 用假模型自己跑一遍
 

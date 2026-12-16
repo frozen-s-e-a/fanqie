@@ -17,8 +17,8 @@
 4. **插件：** `.121` 默认带的 34 个插件里：
    - 12 个 OpenClaw 已经内置，**不用移植**；
    - 3 个是修 DSH 自身问题的，**不再需要**；
-   - 5 个**先用内置**，用公司模型实测后再决定补不补；
-   - 8 个 OpenClaw 没有、**必须移植**：公司服务（登录、OCR、技能广场）、Office 读写与原件保护、复读和工具调用泄漏检测、品牌。
+   - 6 个**先用内置**，用公司模型实测后再决定补不补；
+   - 7 个 OpenClaw 没有、**必须移植**：公司服务（登录、OCR、技能广场）、Office 读写与原件保护、工具调用泄漏检测、品牌。
    - 6 个界面/业务插件放到第二阶段。
    - 宿主和桌面壳的改动另列。
    见第 5 节。
@@ -26,6 +26,11 @@
    - 实测 Gateway 空闲时占约 **1.6 GB 内存**，启动约 **11 秒**才能打开界面。
    - OpenClaw 几乎每天发版，插件 API 官方标为 experimental。
    - 建议锁定 `extended-stable` 线，由我们的安装包统一升级，见第 8 节。
+6. **只用 runtime、不用 Gateway 做不到“两全”。** OpenClaw 的插件、会话、压缩、Tool Search 都长在 Gateway 这个宿主进程里。不起 Gateway 有两条路：
+   - 每轮起一次命令行：功能全，但每轮约 10 秒、1 GB，没有流式输出；
+   - 只拿它的 agent 核心当库：1 秒、240 MB，但工具、压缩、会话、插件机制都得自己写，和 DSH 现在用的 pi-ai 是同一层。
+
+   见第 10 节。
 
 ---
 
@@ -65,7 +70,7 @@ OpenClaw 没有的，需要我们自己带：
 
 - Word/Excel/PPT 的读写编辑；
 - 公司账号、OCR、SOA、技能广场；
-- 流式复读检测；
+- 复读后的自动重试（检测是内置的）；
 - 思考翻译；
 - 提示词优化。
 
@@ -227,7 +232,7 @@ OpenClaw 的界面定制要尽量走插件：
 | dsh-ops | 文件/文档工具、PTC、按需加载、OPS Bash | read/write/edit/apply_patch/exec + Code Mode + Tool Search；Windows 上 exec 用 PowerShell |
 | dsh-context | 上下文面板、`/context` | 内置 `/context`（含 detail、map）和控制台上下文浮层 |
 | @dingyi222666/dsh-session-notification | 任务完成弹窗 | 控制台浏览器通知；在 Electron 里就是 Windows 通知 |
-| dsh-llm-retry-settings | 模型错误重试 | 内置重试策略。复读和格式错误的重试放进公司 provider 插件，见 5.3 |
+| dsh-llm-retry-settings | 模型错误重试 | 内置重试策略。复读后和工具调用泄漏后的自动重试放进公司 provider 插件，见 5.3、5.4 |
 | xfq-memory-distill | 把会话蒸馏成技能建议 | Skill Workshop（自动学、`/learn`、可撤销） |
 | dsh-memory-evolve | 长期记忆、记忆 Tab、学到的技能 | memory-core（MEMORY.md/USER.md/日记、搜索、做梦）+ Skill Workshop。DSH 版的“日报”等个别功能需要的话再单独做 |
 | @michengai/dsh-codex-ui | 侧栏、主题皮肤 | Control UI 自己的界面 |
@@ -251,8 +256,7 @@ OpenClaw 的界面定制要尽量走插件：
 
 | 插件 | 做什么 | 在 OpenClaw 里怎么做 | 量 |
 | --- | --- | --- | --- |
-| **公司 provider 插件**（新建，合并下面三项） | 公司模型的发现、能力、登录 | `api.registerProvider`：`/v1/models` 发现，`prepareRuntimeAuthV2` 换凭据，`wrapStreamFn` 包住流式输出 | 中 |
-| ├ dsh-repetition-guard（586 行） | 流式复读截停 | 放进 `wrapStreamFn`：发现复读就中止，抛可重试错误。OpenClaw 钩子目录里没有流式拦截，provider 是唯一合适的位置 | 小 |
+| **公司 provider 插件**（新建，合并下面两项） | 公司模型的发现、能力、登录 | `api.registerProvider`：`/v1/models` 发现，`prepareRuntimeAuthV2` 换凭据，`wrapStreamFn` 包住流式输出 | 中 |
 | ├ xiaofanqie-dsml-guard（626 行） | 模型把工具调用写进正文时重试 | 检测函数原样复用；放在 `wrapStreamFn`（结束时判定）或 `before_agent_finalize`（返回 `revise`）。官方文档建议先修服务端聊天模板，公司网关能修最好；DSH 版历史上触发过 152 次，说明公司模型确实会这样 | 小 |
 | └ dsh-xiaoxingren-login 的模型部分 | 账号换模型连接、模型能力表 | `model-policy.mjs`、`wire.mjs` 的逻辑搬进 provider；第一阶段只用 API Key，可不做 | 小 |
 | **@copylee/dsh-office**（约 3 万行，含 C# helper） | Word/Excel/PPT 读写，每次修改另存编号副本，修订核验，轮末关后台文档 | `api.registerTool` 注册工具；C# helper 和 COM 部分不变；“轮末关闭”用 `agent_end` 钩子 | 大 |
@@ -270,6 +274,7 @@ OpenClaw 的界面定制要尽量走插件：
 | billion-context（上下文压缩） | 内置压缩、裁剪、`sessions_search`、context engine 插槽 | DSH 版的关键修复是：“被网关拒绝太长后，必须一次比一次短，直到收下”。OpenClaw 只压缩一次、重试一次，第二次被拒就报错。公司网关如果按与模型声明不同的上限拒请求，就需要写 context engine 插件，或者把 `contextWindow`/`contextTokens` 设准 |
 | dsh-loop-continue（续答） | `goal`（没完成就继续）、`progress_card`、`before_agent_finalize` 钩子 | 公司模型常“只说不做”时，把判定逻辑搬到 `before_agent_finalize`，返回 `revise` 即再跑一轮。这个钩子正是为这件事设计的 |
 | @goodandready/dsh-agent-loop-guard | 内置重复调用保护（同参数第 3 次提醒、第 20 次停） | 内置的只认“完全相同的参数”。DSH 版还管“换着范围反复读同一份文档”和“一个工具一直失败只停它自己”。需要时用 `before_tool_call`/`after_tool_call` 补 |
+| dsh-repetition-guard（复读检测） | 内置的 agent 循环本来就检查正文和思考里的复读（12-16 在源码 `AssistantRepetitionGuard` 和文档里确认）：累计 1.6 万字符后开始查，只增长空白满 4096 字符也停；停下后把那一段换成 `[Repetitive output stopped]`，本轮报错 | 内置的**不自动重试**，要用户重新发。DSH 版会按重试设置再试最多两次。需要自动重试时，放进公司 provider 插件的 `wrapStreamFn` |
 | dsh-rules（按文件激活的规则） | 工作区 `AGENTS.md` 每次会话加载 | 产品规则写进 `AGENTS.md` 模板就够。确实要“碰到某类文件才附加的规则”时，用 `before_prompt_build` 实现，约百行 |
 | tool-todo 宿主改动（结束前核对清单） | `progress_card` + `goal` | 同续答 |
 | @changfenhuang/dsh-genui（交互卡片） | `ask_user`（结构化提问）、插件 `registerInlineView`、沙盒小部件、MCP Apps | `ask_user` 不够时，把表格勾选、表单、图表卡片做成内嵌视图。见 5.5 |
@@ -365,7 +370,7 @@ OpenClaw 的界面定制要尽量走插件：
 
    结果决定 5.4 里哪些要补。
 2. **Electron 壳最小可用版：** 首次填 Key → 启动 Gateway → 窗口打开 Control UI → 托盘、单实例、出错恢复。
-3. **公司 provider 插件：** 模型发现、复读截停、工具调用泄漏重试。
+3. **公司 provider 插件：** 模型发现、工具调用泄漏重试；需要的话加上复读后自动重试。
 4. **Office 读写、原件保护、Excel MCP。**
 5. **OCR、SOA Token、技能广场。** 之后接小杏仁账号登录（等资料）。
 6. **第二阶段：** GenUI 卡片、PPTX 编辑、数据分析、思考翻译、提示词优化。
@@ -375,3 +380,46 @@ OpenClaw 的界面定制要尽量走插件：
 - **要不要接企业微信、飞书等聊天渠道？** 这是 OpenClaw 的强项（`channels/wecom.md`、`channels/feishu.md`），不要就设 `OPENCLAW_SKIP_CHANNELS=1`。
 - **和杏仁Claw 是什么关系：替代它，还是并存？** 并存时两边状态目录已经分开，技能广场的技能两边都能用。
 - **界面里留下的 “OpenClaw” 字样能不能接受。**
+
+---
+
+## 10. 只用 OpenClaw 的 runtime、不用 Gateway（12-16 补充）
+
+### 10.1 先说清楚：runtime 和 Gateway 分不开
+
+OpenClaw 里没有一个“runtime 产品”加一个“Gateway 产品”。Gateway 就是 runtime 的宿主进程。下面这些都只在宿主进程里有：
+
+- 插件机制：`api.on` 钩子、`registerTool`、provider 插件、界面插件；
+- 会话存储（SQLite）、配置文件；
+- 压缩、Tool Search、Code Mode；
+- 技能、记忆、MCP，以及内置工具（read/write/edit/exec/apply_patch……）。
+
+可以单独拿出来的只有底下两层：
+
+| 包 | 是什么 | 稳定性 |
+| --- | --- | --- |
+| `@openclaw/ai`（npm 单独发布，MIT） | 模型层：OpenAI 兼容、Anthropic、Google 等的请求与流式解析 | 有 README，承诺对外接口；`internal/*` 子路径不保证 |
+| `openclaw/plugin-sdk/agent-core`（在 `openclaw` 包里） | agent 循环：`Agent` 类、`runAgentLoop`，流式事件、工具执行、`beforeToolCall`/`afterToolCall`、插话 `steer`、排队 `followUp`、中止 | **没有类型文件，插件 SDK 文档的子路径表里没有它**；源码里的 `@openclaw/agent-core` 没单独发 npm。随时可能变 |
+
+DSH 现在用的就是 `@earendil-works/pi-ai`（登录插件测试里能看到）。OpenClaw 的这两层是同一血统，它把 pi 收进了自己的仓库。所以“只拿底层”等于给 DSH 换一个更新的底层，DSH 宿主做的那些事还得自己做。
+
+### 10.2 三种做法（实测）
+
+同一个假模型（`scripts/mock-openai.mjs`），同一个任务：读 `probe.txt` 并回答，一次工具调用、两次模型请求。Linux 容器，Node 24.24。
+
+| 做法 | 怎么跑 | 实测 | 有的 | 没有的 |
+| --- | --- | --- | --- | --- |
+| **A. 每轮起一次命令行**（完整 runtime，无 Gateway 进程） | `openclaw agent --local --session-id <id> --json --message ...`；或 `openclaw agent exec --config ... --state-dir ... --json`（exec 没有会话参数，每次都是新会话） | 每轮 **9.8–10.8 秒**，进程树峰值 **1.0–1.07 GB**；同一 `--session-id` 第二轮带上了第一轮历史 | 和 Gateway 版一样的全部 runtime：工具、插件、技能、压缩、Tool Search、配置 | **没有流式输出**，只在结束时给一个 JSON；`--local` 一次性运行会跳过轮后工作（记忆整理等）；状态目录独占加锁，不能和 Gateway 同时用；没有提问、审批这类交互，`agent exec` 默认按无人值守放开执行权限 |
+| **B. 当库用**（我们自己的 Node 进程里） | `new Agent({ initialState: { systemPrompt, model, tools }, streamFn: llm.streamSimple, getApiKey, beforeToolCall })`，`agent.subscribe(...)`，`agent.prompt(...)`；示例：[scripts/lib-agent-core-demo.mjs](../scripts/lib-agent-core-demo.mjs) | 载入 0.43 秒，**整轮 1.07 秒**，**RSS 237 MB**；思考和正文逐字流出，工具经过 `beforeToolCall`，DeepSeek `reasoning_content` 正确回放 | 循环、流式事件、工具执行框架、工具前后钩子、插话/排队/中止；内置复读截停和同参数重复调用保护（看源码默认开着，没专门触发测过） | **工具全部自己写**（实测请求里只有我们给的 1 个）；**系统提示词全部自己写**（实测 13 个字符，完整 runtime 约 1.86 万）；**没有压缩**（`compact()`、`generateSummary()` 一调用就抛错，提示去用 Gateway 或 context engine）；没有会话存储、技能、记忆、Tool Search、Code Mode、MCP、配置文件、插件机制；没有 provider 归一化（实测默认把系统提示作为 `developer` 角色发出，公司网关可能不认，要自己设 `compat.supportsDeveloperRole: false`） |
+| **C. Gateway 只当后台运行时**（不用它的界面、渠道、配对体验） | 关 Control UI（`gateway.controlUi.enabled: false`）、不接渠道、`plugins.allow` 只留需要的；自己的界面走 WebSocket RPC（`chat.send`/`chat.history`/`chat.abort`，有流式事件；`@openclaw/gateway-protocol` 是带类型的协议包），或打开 Gateway 的 OpenAI 兼容接口 `/v1/chat/completions` | 默认 49 个插件：约 8.9 秒就绪，进程树 **1.45 GB**；只留 memory-core、skill-workshop、document-extract 并关界面：约 8.4 秒，**1.12 GB**（只测了启动和内存，没跑对话） | 全部 runtime 和插件机制，DSH 插件按第 5、6 节移植 | 还是一个常驻进程，内存省得不多（约 −23%）；默认开着的 49 个插件大多是用不上的云厂商 |
+
+### 10.3 怎么选
+
+- **只是不想要它的界面、渠道、配对这些东西：选 C。** “不用 Gateway 的界面”和“不用 Gateway”是两回事。C 保留了迁到 OpenClaw 想要的东西：插件钩子、压缩、Tool Search、技能、记忆。界面可以是我们自己的。
+- **嫌它太重，一定要进程内：选 B，但要想清楚。**
+  - B 拿到的和 DSH 现在的 pi-ai 层差不多；
+  - 压缩、工具、会话、提示词、插件机制都要自己做，相当于再写一个 DSH 宿主；
+  - 所依赖的 `plugin-sdk/agent-core` 没有文档和类型，每次升级都可能坏。
+  - 走 B，建议只依赖文档化的 `@openclaw/ai`，循环自己写或从 agent-core 抄一份固定下来。
+- **A 不适合桌面聊天。** 每轮 10 秒冷启动，又没有流式输出。只适合批处理、定时任务、CI 这类一问一答的场景。
+- **想省内存，C 比 A 好。** A 每轮的峰值和 C 的常驻内存差不多（都约 1 GB），A 还要每轮重新启动。
